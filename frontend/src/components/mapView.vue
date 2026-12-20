@@ -1,74 +1,103 @@
 <template>
   <div class="map-container">
-    <div class="search-panel">
-      <!-- 起点搜索 -->
-      <div class="search-box">
-        <input
-            v-model="startSearch"
-            @input="handleStartSearchInput"
-            placeholder="输入起点..."
-            class="search-input"
-        />
-        <div v-if="startSuggestions.length" class="suggestions-container">
-          <div
-              v-for="suggestion in startSuggestions"
-              :key="suggestion.id"
-              @click="selectStartLocation(suggestion)"
-              class="suggestion-item"
-          >
-            {{ suggestion.name }}
+    <div class="left-panel">
+      <div class="search-panel">
+        <!-- 起点搜索 -->
+        <div class="search-box">
+          <input
+              v-model="startSearch"
+              @input="handleStartSearchInput"
+              placeholder="输入起点..."
+              class="search-input"
+          />
+          <div v-if="startSuggestions.length" class="suggestions-container">
+            <div
+                v-for="suggestion in startSuggestions"
+                :key="suggestion.id"
+                @click="selectStartLocation(suggestion)"
+                class="suggestion-item"
+            >
+              {{ suggestion.name }}
+            </div>
+          </div>
+        </div>
+
+        <!-- 终点搜索 -->
+        <div class="search-box">
+          <input
+              v-model="endSearch"
+              @input="handleEndSearchInput"
+              placeholder="输入终点..."
+              class="search-input"
+          />
+          <div v-if="endSuggestions.length" class="suggestions-container">
+            <div
+                v-for="suggestion in endSuggestions"
+                :key="suggestion.id"
+                @click="selectEndLocation(suggestion)"
+                class="suggestion-item"
+            >
+              {{ suggestion.name }}
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- 终点搜索 -->
-      <div class="search-box">
-        <input
-            v-model="endSearch"
-            @input="handleEndSearchInput"
-            placeholder="输入终点..."
-            class="search-input"
-        />
-        <div v-if="endSuggestions.length" class="suggestions-container">
-          <div
-              v-for="suggestion in endSuggestions"
-              :key="suggestion.id"
-              @click="selectEndLocation(suggestion)"
-              class="suggestion-item"
+      <!-- 控制面板 -->
+      <div class="controls">
+        <!-- 路径策略切换 -->
+        <div class="mode-switch">
+          <button
+              type="button"
+              :class="['mode-button', { active: routeMode === 'fastest' }]"
+              :disabled="loading"
+              @click="setRouteMode('fastest')"
           >
-            {{ suggestion.name }}
-          </div>
+            最快路线
+          </button>
+          <button
+              type="button"
+              :class="['mode-button', { active: routeMode === 'shortest' }]"
+              :disabled="loading"
+              @click="setRouteMode('shortest')"
+          >
+            最短距离
+          </button>
         </div>
-      </div>
-    </div>
-    <!-- 控制面板 -->
-    <div class="controls">
-      <!-- 起点和终点信息显示 -->
-      <div v-if="startPoint" class="coordinate-info">
-        起点: {{ formatCoordinate(startPoint) }}
-      </div>
-      <div v-if="endPoint" class="coordinate-info">
-        终点: {{ formatCoordinate(endPoint) }}
-      </div>
 
-      <!-- 操作按钮 -->
-      <button
-          v-if="startPoint && endPoint"
-          @click="findShortestPath"
-          class="action-button"
-      >
-        查找最短路径
-      </button>
-      <button
-          @click="resetPoints"
-          class="action-button"
-      >
-        重置选择点
-      </button>
+        <!-- 起点和终点信息显示 -->
+        <div v-if="startPoint" class="coordinate-info">
+          起点: {{ formatCoordinate(startPoint) }}
+        </div>
+        <div v-if="endPoint" class="coordinate-info">
+          终点: {{ formatCoordinate(endPoint) }}
+        </div>
 
-      <!-- 操作说明 -->
-      <div class="instruction-panel" v-if="!startPoint || !endPoint">
-        {{ !startPoint ? '请点击地图选择起点' : '请点击地图选择终点' }}
+        <!-- 操作按钮 -->
+        <div class="action-buttons">
+          <button
+              v-if="startPoint && endPoint"
+              type="button"
+              @click="findShortestPath"
+              :disabled="loading"
+              class="action-button"
+          >
+            {{ loading ? '路径规划中...' : '规划路线' }}
+          </button>
+          <button
+              type="button"
+              @click="resetPoints"
+              :disabled="loading"
+              class="action-button secondary-button"
+          >
+            重置选择点
+          </button>
+        </div>
+
+        <!-- 操作说明 -->
+        <div class="instruction-panel" v-if="!startPoint || !endPoint">
+          {{ !startPoint ? '请点击地图选择起点' : '请点击地图选择终点' }}
+        </div>
       </div>
     </div>
 
@@ -77,10 +106,10 @@
 
     <!-- 路径信息面板 -->
     <div v-if="routeInfo" class="route-info-panel">
-      <h3>路径信息</h3>
+      <h3>路径信息（{{ routeInfo.mode === 'shortest' ? '最短距离' : '最快路线' }}）</h3>
       <div class="route-summary">
-        <div>总距离: {{ (routeInfo.totalDistance/1000).toFixed(2) }}公里</div>
-        <div>预计用时: {{ Math.round(routeInfo.totalDuration/60) }}分钟</div>
+        <div>总距离: {{ (routeInfo.totalDistance / 1000).toFixed(2) }}公里</div>
+        <div>预计用时: {{ Math.max(1, Math.round(routeInfo.totalDuration / 60)) }}分钟</div>
       </div>
       <div class="route-steps">
         <h4>导航步骤:</h4>
@@ -88,7 +117,7 @@
           <li v-for="(step, index) in routeInfo.steps" :key="index">
             {{ step.instruction }}
             <div class="step-details">
-              {{ (step.distance).toFixed(0) }}米 |
+              {{ step.distance.toFixed(0) }}米 |
               {{ Math.round(step.duration) }}秒
             </div>
           </li>
@@ -104,24 +133,33 @@ import 'leaflet/dist/leaflet.css';
 import api from '../services/api';
 import {searchAmapSuggestions} from '../services/amap';
 
+const SEARCH_DEBOUNCE_MS = 300;
+
 export default {
   name: 'MapNavigation',
 
   data() {
     return {
       map: null,             // Leaflet地图实例
+      roadRenderer: null,    // 路网 Canvas 渲染器
+      roadsLayer: null,      // 背景路网图层组
       pathLayer: null,       // 路径图层
       startPoint: null,      // 起点坐标
       endPoint: null,        // 终点坐标
       startMarker: null,     // 起点标记
       endMarker: null,       // 终点标记
       routeInfo: null,       // 路径信息
+      routeMode: 'fastest',  // 路径策略：fastest | shortest
       navigationMarkers: [], // 导航标记数组
-      loading: false,         // 加载状态
+      loading: false,        // 加载状态
       startSearch: '',
       endSearch: '',
       startSuggestions: [],
-      endSuggestions: []
+      endSuggestions: [],
+      startSearchTimer: null,
+      endSearchTimer: null,
+      startSearchSeq: 0,
+      endSearchSeq: 0
     };
   },
 
@@ -134,17 +172,20 @@ export default {
 
   beforeUnmount() {
     window.removeEventListener('resize', this.resizeMap);
+    this.clearSearchTimers();
+    if (this.map) {
+      this.map.remove();
+      this.map = null;
+    }
   },
 
   methods: {
-    // 在 methods 对象中添加以下方法：
     outOfChina(lat, lng) {
       // 检查坐标是否在中国境内
       if (lng < 72.004 || lng > 137.8347) {
         return true;
       }
       return lat < 0.8293 || lat > 55.8271;
-
     },
 
     transformLat(x, y) {
@@ -189,15 +230,24 @@ export default {
         lng: lng - dLng
       };
     },
-    // 初始化地图
+
+    // 初始化地图（启用 Canvas 矢量渲染以流畅展示全量路网）
     initMap() {
-      this.map = L.map(this.$refs.map).setView([28.2825, 117.1286], 13);
+      this.map = L.map(this.$refs.map, {
+        preferCanvas: true,
+        zoomControl: false
+      }).setView([28.2825, 117.1286], 13);
+
+      L.control.zoom({ position: 'bottomleft' }).addTo(this.map);
 
       // 添加地图图层
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '© OpenStreetMap contributors',
         maxZoom: 19
       }).addTo(this.map);
+
+      this.roadRenderer = L.canvas({ padding: 0.5 });
+      this.roadsLayer = L.layerGroup().addTo(this.map);
 
       // 加载道路网络
       this.loadRoadNetwork();
@@ -210,76 +260,137 @@ export default {
     async loadRoadNetwork() {
       try {
         const response = await api.get('/roads');
+        if (!this.map) {
+          return;
+        }
         this.drawRoads(response.data.roads);
       } catch (error) {
         console.error('加载道路数据失败:', error);
       }
     },
 
-    // 绘制道路网络
+    // 使用共享 Canvas 渲染器批量绘制背景路网
     drawRoads(roads) {
+      if (!this.roadsLayer) {
+        return;
+      }
+      this.roadsLayer.clearLayers();
       roads.forEach(road => {
         if (road.coordinates.length >= 2) {
           const coordinates = road.coordinates.map(coord => [coord.lat, coord.lng]);
           L.polyline(coordinates, {
+            renderer: this.roadRenderer,
+            interactive: false,
             color: '#ccc',
             weight: 2,
             opacity: 0.5
-          }).addTo(this.map);
+          }).addTo(this.roadsLayer);
         }
       });
     },
 
-    async handleStartSearchInput() {
-      if (this.startSearch.length > 1) {
-        await this.fetchSuggestions(this.startSearch, 'start');
-      } else {
+    clearSearchTimers() {
+      if (this.startSearchTimer) {
+        clearTimeout(this.startSearchTimer);
+        this.startSearchTimer = null;
+      }
+      if (this.endSearchTimer) {
+        clearTimeout(this.endSearchTimer);
+        this.endSearchTimer = null;
+      }
+    },
+
+    handleStartSearchInput() {
+      if (this.startSearchTimer) {
+        clearTimeout(this.startSearchTimer);
+        this.startSearchTimer = null;
+      }
+
+      const keyword = this.startSearch.trim();
+      const seq = ++this.startSearchSeq;
+      if (keyword.length <= 1) {
         this.startSuggestions = [];
+        return;
       }
+
+      this.startSearchTimer = setTimeout(() => {
+        this.startSearchTimer = null;
+        this.fetchSuggestions(keyword, 'start', seq);
+      }, SEARCH_DEBOUNCE_MS);
     },
 
-    async handleEndSearchInput() {
-      if (this.endSearch.length > 1) {
-        await this.fetchSuggestions(this.endSearch, 'end');
-      } else {
+    handleEndSearchInput() {
+      if (this.endSearchTimer) {
+        clearTimeout(this.endSearchTimer);
+        this.endSearchTimer = null;
+      }
+
+      const keyword = this.endSearch.trim();
+      const seq = ++this.endSearchSeq;
+      if (keyword.length <= 1) {
         this.endSuggestions = [];
+        return;
       }
+
+      this.endSearchTimer = setTimeout(() => {
+        this.endSearchTimer = null;
+        this.fetchSuggestions(keyword, 'end', seq);
+      }, SEARCH_DEBOUNCE_MS);
     },
 
-    async fetchSuggestions(keyword, type) {
+    async fetchSuggestions(keyword, type, seq) {
       try {
         const suggestions = await searchAmapSuggestions(keyword);
 
+        // 丢弃过期请求响应，防止竞态覆盖最新输入结果
         if (type === 'start') {
+          if (seq !== this.startSearchSeq) {
+            return;
+          }
           this.startSuggestions = suggestions;
         } else {
+          if (seq !== this.endSearchSeq) {
+            return;
+          }
           this.endSuggestions = suggestions;
         }
       } catch (error) {
         console.error('获取位置建议失败:', error);
 
-        if (type === 'start') {
+        if (type === 'start' && seq === this.startSearchSeq) {
           this.startSuggestions = [];
-        } else {
+        } else if (type === 'end' && seq === this.endSearchSeq) {
           this.endSuggestions = [];
         }
       }
     },
 
-    async selectStartLocation(suggestion) {
+    selectStartLocation(suggestion) {
       const [gcjLng, gcjLat] = suggestion.location.split(',').map(Number);
       const wgsCoords = this.gcj02ToWGS84(gcjLat, gcjLng);
+      this.startSearchSeq++;
       this.setStartPoint(wgsCoords);
       this.startSearch = suggestion.name;
       this.startSuggestions = [];
     },
 
-    async selectEndLocation(suggestion) {
+    selectEndLocation(suggestion) {
       const [gcjLng, gcjLat] = suggestion.location.split(',').map(Number);
       const wgsCoords = this.gcj02ToWGS84(gcjLat, gcjLng);
+      this.endSearchSeq++;
       this.setEndPoint(wgsCoords);
       this.endSearch = suggestion.name;
       this.endSuggestions = [];
+    },
+
+    setRouteMode(mode) {
+      if (this.routeMode === mode || this.loading) {
+        return;
+      }
+      this.routeMode = mode;
+      if (this.startPoint && this.endPoint && this.routeInfo) {
+        this.findShortestPath();
+      }
     },
 
     // 处理地图点击事件
@@ -321,9 +432,9 @@ export default {
       }).addTo(this.map);
     },
 
-    // 查找最短路径
+    // 查找路径
     async findShortestPath() {
-      if (!this.startPoint || !this.endPoint) {
+      if (!this.startPoint || !this.endPoint || this.loading) {
         return;
       }
 
@@ -333,7 +444,8 @@ export default {
           startLat: this.startPoint.lat,
           startLon: this.startPoint.lng,
           endLat: this.endPoint.lat,
-          endLon: this.endPoint.lng
+          endLon: this.endPoint.lng,
+          mode: this.routeMode
         });
 
         if (response.data.success) {
@@ -402,6 +514,7 @@ export default {
     clearRoute() {
       if (this.pathLayer) {
         this.map.removeLayer(this.pathLayer);
+        this.pathLayer = null;
       }
       this.navigationMarkers.forEach(marker => {
         this.map.removeLayer(marker);
@@ -410,8 +523,11 @@ export default {
       this.routeInfo = null;
     },
 
-    // 重置所有点
+    // 重置所有点与搜索输入
     resetPoints() {
+      this.clearSearchTimers();
+      this.startSearchSeq++;
+      this.endSearchSeq++;
       if (this.startMarker) {
         this.map.removeLayer(this.startMarker);
       }
@@ -423,6 +539,10 @@ export default {
       this.endPoint = null;
       this.startMarker = null;
       this.endMarker = null;
+      this.startSearch = '';
+      this.endSearch = '';
+      this.startSuggestions = [];
+      this.endSuggestions = [];
     },
 
     // 格式化坐标显示
@@ -444,7 +564,7 @@ export default {
 .map-container {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
   position: relative;
   margin: 0;
   padding: 0;
@@ -456,32 +576,92 @@ export default {
   z-index: 1;
 }
 
-.controls {
+.left-panel {
   position: absolute;
-  top: 120px;
+  top: 10px;
   left: 10px;
-  z-index: 100;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 300px;
+}
+
+.search-panel,
+.controls {
+  background: white;
+  padding: 10px;
+  border-radius: 4px;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+}
+
+.mode-switch {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.mode-button {
+  flex: 1;
+  padding: 6px 10px;
+  border: 1px solid #d0d7de;
+  border-radius: 4px;
+  background-color: #f6f8fa;
+  color: #333;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 0.2s, color 0.2s, border-color 0.2s;
+}
+
+.mode-button.active {
+  background-color: #2196F3;
+  border-color: #2196F3;
+  color: white;
+}
+
+.mode-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .coordinate-info {
   margin: 5px 0;
-  font-size: 14px;
+  font-size: 13px;
   color: #333;
 }
 
+.action-buttons {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 .action-button {
-  margin: 5px;
-  padding: 8px 16px;
+  flex: 1;
+  padding: 8px 12px;
   background-color: #2196F3;
   color: white;
   border: none;
   border-radius: 4px;
   cursor: pointer;
-  transition: background-color 0.3s;
+  transition: background-color 0.2s;
 }
 
-.action-button:hover {
+.action-button:hover:not(:disabled) {
   background-color: #1976D2;
+}
+
+.action-button:disabled {
+  background-color: #90CAF9;
+  cursor: not-allowed;
+}
+
+.secondary-button {
+  background-color: #607D8B;
+}
+
+.secondary-button:hover:not(:disabled) {
+  background-color: #455A64;
 }
 
 .marker-start {
@@ -531,10 +711,10 @@ export default {
   padding: 15px;
   border-radius: 8px;
   box-shadow: 0 2px 8px rgba(0,0,0,0.1);
-  max-width: 300px;
+  max-width: 320px;
   max-height: 70vh;
   overflow-y: auto;
-  z-index: 2;
+  z-index: 1000;
 }
 
 .route-summary {
@@ -568,45 +748,21 @@ export default {
 }
 
 .instruction-panel {
-  margin: 10px 0;
-  padding: 10px;
+  margin-top: 8px;
+  padding: 8px 10px;
   background-color: #e3f2fd;
   border-radius: 4px;
   color: #1976D2;
-  font-size: 14px;
-}
-
-@media (max-width: 768px) {
-  .route-info-panel {
-    max-width: 100%;
-    top: auto;
-    bottom: 0;
-    right: 0;
-    left: 0;
-    max-height: 40vh;
-    border-radius: 8px 8px 0 0;
-  }
-}
-@media (max-width: 768px) {
-  .search-panel {
-    width: calc(100% - 20px);
-  }
-}
-.search-panel {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 1000;
-  background: white;
-  padding: 10px;
-  border-radius: 4px;
-  box-shadow: 0 2px 4px rgba(0,0,0,0.2);
-  width: 300px;
+  font-size: 13px;
 }
 
 .search-box {
   position: relative;
   margin-bottom: 10px;
+}
+
+.search-box:last-child {
+  margin-bottom: 0;
 }
 
 .search-input {
@@ -639,5 +795,21 @@ export default {
 
 .suggestion-item:hover {
   background-color: #f5f5f5;
+}
+
+@media (max-width: 768px) {
+  .left-panel {
+    width: calc(100% - 20px);
+  }
+
+  .route-info-panel {
+    max-width: 100%;
+    top: auto;
+    bottom: 0;
+    right: 0;
+    left: 0;
+    max-height: 40vh;
+    border-radius: 8px 8px 0 0;
+  }
 }
 </style>

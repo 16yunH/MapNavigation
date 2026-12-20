@@ -4,10 +4,6 @@
 
 namespace road_network {
 
-// 常量定义
-constexpr double EARTH_RADIUS = 6371000.0;  // 地球半径（米）
-constexpr double PI = 3.14159265358979323846;
-
 // GeoPoint方法实现
 double GeoPoint::distanceTo(const GeoPoint& other) const {
     // 使用 Haversine 公式计算两点间的球面距离
@@ -19,11 +15,11 @@ double GeoPoint::distanceTo(const GeoPoint& other) const {
     double dLat = lat2Rad - lat1Rad;
     double dLon = lon2Rad - lon1Rad;
 
-    double a = std::sin(dLat/2) * std::sin(dLat/2) +
+    double a = std::sin(dLat / 2) * std::sin(dLat / 2) +
                std::cos(lat1Rad) * std::cos(lat2Rad) *
-               std::sin(dLon/2) * std::sin(dLon/2);
-    double c = 2 * std::atan2(std::sqrt(a), std::sqrt(1-a));
-    
+               std::sin(dLon / 2) * std::sin(dLon / 2);
+    double c = 2 * std::atan2(std::sqrt(a), std::sqrt(1 - a));
+
     return EARTH_RADIUS * c;
 }
 
@@ -31,40 +27,53 @@ double GeoPoint::distanceTo(const GeoPoint& other) const {
 RoadNode::RoadNode(long long id, double lat, double lon)
     : id(id), location{lat, lon}, type(Type::NORMAL) {}
 
-void RoadNode::addNeighbor(long long neighborId, double distance) {
-    // 检查是否已存在该邻居节点，避免重复添加
-    auto it = std::find_if(neighbors.begin(), neighbors.end(),
-        [neighborId](const auto& pair) { return pair.first == neighborId; });
-    
-    if (it == neighbors.end()) {
-        neighbors.emplace_back(neighborId, distance);
+void RoadNode::addEdge(long long targetId, long long roadId,
+                       double distance, double speedLimit, int priority) {
+    // 同一道路上避免重复添加，不同平行道路允许并存以便寻路器选择更优边
+    auto it = std::find_if(edges.begin(), edges.end(),
+        [targetId, roadId](const RoadEdge& edge) {
+            return edge.targetId == targetId && edge.roadId == roadId;
+        });
+
+    if (it == edges.end()) {
+        edges.push_back({targetId, roadId, distance, speedLimit, priority});
     }
 }
 
 // RoadSegment实现
 RoadSegment::RoadSegment(long long id)
-    : id(id), oneWay(false), speedLimit(50.0), priority(0) {}
+    : id(id), oneWay(false), speedLimit(40.0), priority(0) {}
 
 double RoadSegment::calculateLength(const std::unordered_map<long long, RoadNode>& nodes) const {
     double totalLength = 0.0;
     // 遍历所有相邻的节点对，计算总长度
-    for (size_t i = 0; i < nodeIds.size() - 1; ++i) {
-        const auto& node1 = nodes.at(nodeIds[i]);
-        const auto& node2 = nodes.at(nodeIds[i + 1]);
-        totalLength += node1.location.distanceTo(node2.location);
+    for (size_t i = 0; i + 1 < nodeIds.size(); ++i) {
+        const auto node1 = nodes.find(nodeIds[i]);
+        const auto node2 = nodes.find(nodeIds[i + 1]);
+        if (node1 != nodes.end() && node2 != nodes.end()) {
+            totalLength += node1->second.location.distanceTo(node2->second.location);
+        }
     }
     return totalLength;
 }
 
 bool RoadNetwork::loadFromOsm(const std::string& filename) {
+    // 重置状态，确保重复调用 loadFromOsm 时不会残留旧路网数据
+    nodes_.clear();
+    roads_.clear();
+    roadNodes_.clear();
+    maxSpeedLimitKmh_ = 0.0;
+
     tinyxml2::XMLDocument doc;
     // 尝试加载OSM文件
     if (doc.LoadFile(filename.c_str()) != tinyxml2::XML_SUCCESS) {
+        maxSpeedLimitKmh_ = 120.0;
         return false;
     }
 
     tinyxml2::XMLElement* root = doc.RootElement();
     if (!root) {
+        maxSpeedLimitKmh_ = 120.0;
         return false;
     }
 
@@ -72,7 +81,7 @@ bool RoadNetwork::loadFromOsm(const std::string& filename) {
     for (tinyxml2::XMLElement* element = root->FirstChildElement();
          element != nullptr;
          element = element->NextSiblingElement()) {
-        
+
         if (std::string(element->Name()) == "way") {
             parseRoadWay(element);
         }
@@ -82,10 +91,14 @@ bool RoadNetwork::loadFromOsm(const std::string& filename) {
     for (tinyxml2::XMLElement* element = root->FirstChildElement();
          element != nullptr;
          element = element->NextSiblingElement()) {
-        
+
         if (std::string(element->Name()) == "node") {
             parseNode(element, roadNodes_);
         }
+    }
+
+    if (maxSpeedLimitKmh_ <= 0.0) {
+        maxSpeedLimitKmh_ = 120.0;
     }
 
     // 构建路网结构
@@ -112,7 +125,7 @@ void RoadNetwork::parseRoadWay(tinyxml2::XMLElement* wayElement) {
     auto it = segment.tags.find("highway");
     if (it != segment.tags.end()) {
         segment.type = it->second;
-        segment.speedLimit = calculateSpeedLimit(segment.type);
+        segment.speedLimit = parseMaxSpeed(segment.tags, segment.type);
         segment.priority = calculateRoadPriority(segment.type);
     }
 
@@ -151,6 +164,7 @@ void RoadNetwork::parseRoadWay(tinyxml2::XMLElement* wayElement) {
 
     // 只保存有效的道路（至少有两个节点）
     if (segment.nodeIds.size() >= 2) {
+        maxSpeedLimitKmh_ = std::max(maxSpeedLimitKmh_, segment.speedLimit);
         roads_[id] = std::move(segment);
     }
 }
@@ -215,25 +229,26 @@ ProjectedPoint RoadNetwork::projectPointToSegment(
     result.segment1 = node1.id;
     result.segment2 = node2.id;
 
-    // 转换到平面坐标进行计算（简化版本）
-    double x = lon;
-    double y = lat;
-    double x1 = node1.location.lon;
-    double y1 = node1.location.lat;
-    double x2 = node2.location.lon;
-    double y2 = node2.location.lat;
+    // 使用局部等距圆柱投影（按 cos(lat) 校正经度比例），确保高纬度下垂足准确
+    const double cosLat = std::cos(lat * PI / 180.0);
+    const double x = lon * cosLat;
+    const double y = lat;
+    const double x1 = node1.location.lon * cosLat;
+    const double y1 = node1.location.lat;
+    const double x2 = node2.location.lon * cosLat;
+    const double y2 = node2.location.lat;
 
     // 计算向量
-    double dx = x2 - x1;
-    double dy = y2 - y1;
-    double length_sq = dx * dx + dy * dy;
+    const double dx = x2 - x1;
+    const double dy = y2 - y1;
+    const double length_sq = dx * dx + dy * dy;
 
     if (length_sq == 0.0) {
-        // 如果线段长度为0，返回端点
-        result.lat = y1;
-        result.lon = x1;
+        // 如果线段长度为0，返回原始端点坐标（未缩放）
+        result.lat = node1.location.lat;
+        result.lon = node1.location.lon;
         result.segmentRatio = 0.0;
-        result.distance = GeoPoint{lat, lon}.distanceTo(GeoPoint{y1, x1});
+        result.distance = GeoPoint{lat, lon}.distanceTo(node1.location);
         return result;
     }
 
@@ -244,9 +259,9 @@ ProjectedPoint RoadNetwork::projectPointToSegment(
     t = std::max(0.0, std::min(1.0, t));
     result.segmentRatio = t;
 
-    // 计算投影点的坐标
-    result.lon = x1 + t * dx;
-    result.lat = y1 + t * dy;
+    // 在原始经纬度上按比例插值得到投影点坐标
+    result.lon = node1.location.lon + t * (node2.location.lon - node1.location.lon);
+    result.lat = node1.location.lat + t * (node2.location.lat - node1.location.lat);
 
     // 计算实际的地理距离
     result.distance = GeoPoint{lat, lon}.distanceTo(GeoPoint{result.lat, result.lon});
@@ -273,27 +288,29 @@ bool RoadNetwork::isRoadWay(const std::unordered_map<std::string, std::string>& 
     // RoadNetwork.cpp (续)
 
 void RoadNetwork::createRoadConnections() {
-    // 遍历所有道路，建立节点之间的连接关系
+    // 遍历所有道路，建立节点之间的有向边连接关系
     for (const auto& [roadId, road] : roads_) {
         const auto& nodeIds = road.nodeIds;
 
         // 遍历道路上的相邻节点对
-        for (size_t i = 0; i < nodeIds.size() - 1; ++i) {
+        for (size_t i = 0; i + 1 < nodeIds.size(); ++i) {
             long long fromId = nodeIds[i];
             long long toId = nodeIds[i + 1];
 
             // 确保节点存在
-            if (nodes_.count(fromId) && nodes_.count(toId)) {
-                RoadNode& fromNode = nodes_[fromId];
-                RoadNode& toNode = nodes_[toId];
+            auto fromIt = nodes_.find(fromId);
+            auto toIt = nodes_.find(toId);
+            if (fromIt != nodes_.end() && toIt != nodes_.end()) {
+                RoadNode& fromNode = fromIt->second;
+                RoadNode& toNode = toIt->second;
 
                 // 计算节点间距离
                 double distance = fromNode.location.distanceTo(toNode.location);
 
-                // 建立双向连接（对于单向道路只建立正向连接）
-                fromNode.addNeighbor(toId, distance);
+                // 建立有向连接（对于非单向道路同时建立反向连接）
+                fromNode.addEdge(toId, roadId, distance, road.speedLimit, road.priority);
                 if (!road.oneWay) {
-                    toNode.addNeighbor(fromId, distance);
+                    toNode.addEdge(fromId, roadId, distance, road.speedLimit, road.priority);
                 }
             }
         }
@@ -301,13 +318,23 @@ void RoadNetwork::createRoadConnections() {
 }
 
 void RoadNetwork::processIntersections() {
-    // 遍历所有节点，根据邻居数量确定节点类型
+    // 统计无向去重邻接度数，确保单行道交汇路口也能被准确识别
+    std::unordered_map<long long, std::unordered_set<long long>> adjacentNodes;
+    for (const auto& [nodeId, node] : nodes_) {
+        for (const auto& edge : node.edges) {
+            adjacentNodes[nodeId].insert(edge.targetId);
+            adjacentNodes[edge.targetId].insert(nodeId);
+        }
+    }
+
     for (auto& [nodeId, node] : nodes_) {
-        if (node.neighbors.size() > 2) {
-            // 超过两个邻居节点的为交叉路口
+        const auto it = adjacentNodes.find(nodeId);
+        const size_t degree = (it != adjacentNodes.end()) ? it->second.size() : 0;
+        if (degree > 2) {
+            // 超过两个相邻节点的为交叉路口
             node.type = RoadNode::Type::INTERSECTION;
-        } else if (node.neighbors.size() == 1) {
-            // 只有一个邻居的是道路端点
+        } else if (degree == 1) {
+            // 只有一个相邻节点的是道路端点
             node.type = RoadNode::Type::ENDPOINT;
         } else {
             // 其他为普通道路节点
@@ -316,14 +343,38 @@ void RoadNetwork::processIntersections() {
     }
 }
 
+double RoadNetwork::parseMaxSpeed(const std::unordered_map<std::string, std::string>& tags,
+                                  const std::string& highwayType) {
+    auto it = tags.find("maxspeed");
+    if (it != tags.end() && !it->second.empty()) {
+        try {
+            size_t parsedChars = 0;
+            double parsedSpeed = std::stod(it->second, &parsedChars);
+            if (parsedChars > 0 && std::isfinite(parsedSpeed)) {
+                if (it->second.find("mph") != std::string::npos) {
+                    parsedSpeed *= 1.60934;
+                }
+                if (parsedSpeed >= 5.0 && parsedSpeed <= 130.0) {
+                    return parsedSpeed;
+                }
+            }
+        } catch (...) {
+            // 忽略非数值的 maxspeed（如 "signals"、"walk"）并回退到道路类型默认限速
+        }
+    }
+    return calculateSpeedLimit(highwayType);
+}
+
 double RoadNetwork::calculateSpeedLimit(const std::string& highwayType) {
-    // 根据道路类型返回默认速度限制（km/h）
+    // 根据道路类型返回默认速度限制（km/h），全系统唯一数据源
     static const std::unordered_map<std::string, double> speedLimits = {
         {"motorway", 120.0},
         {"trunk", 100.0},
         {"primary", 80.0},
         {"secondary", 60.0},
         {"tertiary", 50.0},
+        {"unclassified", 40.0},
+        {"road", 40.0},
         {"residential", 30.0},
         {"service", 20.0},
         {"motorway_link", 60.0},
@@ -334,7 +385,7 @@ double RoadNetwork::calculateSpeedLimit(const std::string& highwayType) {
     };
 
     auto it = speedLimits.find(highwayType);
-    return it != speedLimits.end() ? it->second : 50.0;  // 默认50km/h
+    return it != speedLimits.end() ? it->second : 40.0;
 }
 
 int RoadNetwork::calculateRoadPriority(const std::string& highwayType) {
@@ -375,6 +426,10 @@ const std::unordered_map<long long, RoadNode>& RoadNetwork::getAllNodes() const 
 
 const std::unordered_map<long long, RoadSegment>& RoadNetwork::getAllRoads() const {
     return roads_;
+}
+
+double RoadNetwork::getMaxSpeedLimitKmh() const {
+    return maxSpeedLimitKmh_;
 }
 
 } // namespace road_network

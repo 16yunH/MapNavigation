@@ -10,6 +10,10 @@
 
 namespace road_network {
 
+// 地理计算常量（跨平台替代非标准 M_PI）
+inline constexpr double EARTH_RADIUS = 6371000.0;  // 地球半径（米）
+inline constexpr double PI = 3.14159265358979323846;
+
 // 前向声明
 class RoadNetwork;
 
@@ -22,13 +26,22 @@ struct GeoPoint {
     [[nodiscard]] double distanceTo(const GeoPoint& other) const;
 };
 
+// 有向路网边结构：直接绑定道路ID与通行属性，避免路径还原时全表扫描
+struct RoadEdge {
+    long long targetId = 0;    // 目标节点ID
+    long long roadId = -1;     // 所属道路ID
+    double distance = 0.0;     // 边长（米）
+    double speedLimit = 40.0;  // 速度限制（km/h）
+    int priority = 1;          // 道路等级优先级
+};
+
 // 路网节点结构
 struct RoadNode {
     long long id;      // OSM节点ID
     GeoPoint location; // 地理位置
 
-    // 邻接节点信息，pair中包含目标节点ID和距离
-    std::vector<std::pair<long long, double>> neighbors;
+    // 从当前节点出发的有向边集合
+    std::vector<RoadEdge> edges;
 
     // 节点类型，用于识别重要路口
     enum class Type {
@@ -41,8 +54,9 @@ struct RoadNode {
     // 构造函数
     RoadNode(long long id, double lat, double lon);
 
-    // 添加邻接节点
-    void addNeighbor(long long neighborId, double distance);
+    // 添加有向边
+    void addEdge(long long targetId, long long roadId,
+                 double distance, double speedLimit, int priority);
 };
 
 // 道路段信息
@@ -90,14 +104,20 @@ public:
     const RoadSegment* getRoad(long long id) const;
     const std::unordered_map<long long, RoadNode>& getAllNodes() const;
     const std::unordered_map<long long, RoadSegment>& getAllRoads() const;
+    [[nodiscard]] double getMaxSpeedLimitKmh() const;
 
     ProjectedPoint findNearestPointOnRoad(double lat, double lon) const;
+
+    // 统一的道路限速与优先级查询表（供解析和路径规划共用）
+    static double calculateSpeedLimit(const std::string& highwayType);
+    static int calculateRoadPriority(const std::string& highwayType);
 
 private:
     // 数据成员
     std::unordered_map<long long, RoadNode> nodes_;        // 所有节点
     std::unordered_map<long long, RoadSegment> roads_;     // 所有道路
     std::unordered_set<long long> roadNodes_;              // 道路节点ID集合
+    double maxSpeedLimitKmh_ = 120.0;                      // 路网最高限速（用于 A* 时间启发式）
 
     // 数据解析方法
     void parseRoadWay(tinyxml2::XMLElement* wayElement);
@@ -112,8 +132,8 @@ private:
 
     // 辅助方法
     static bool isRoadWay(const std::unordered_map<std::string, std::string>& tags);
-    static double calculateSpeedLimit(const std::string& highwayType);
-    static int calculateRoadPriority(const std::string& highwayType);
+    static double parseMaxSpeed(const std::unordered_map<std::string, std::string>& tags,
+                                const std::string& highwayType);
     static ProjectedPoint projectPointToSegment(
             double lat, double lon,
             const RoadNode& node1, const RoadNode& node2,

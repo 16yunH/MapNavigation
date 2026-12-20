@@ -20,7 +20,6 @@ target_include_directories(mapnavigation_core PUBLIC
 add_executable(MapNavigation main.cpp)
 target_include_directories(MapNavigation PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/lib/Crow/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/lib/json/include
     ${CMAKE_CURRENT_SOURCE_DIR}/lib/asio/include
 )
 target_link_libraries(MapNavigation PRIVATE mapnavigation_core Threads::Threads)
@@ -34,6 +33,8 @@ if(BUILD_TESTING)
     target_link_libraries(MapNavigationTests PRIVATE mapnavigation_core)
     add_test(
         NAME pathfinder_regressions
-        COMMAND MapNavigationTests ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/one_way.osm
+        COMMAND MapNavigationTests
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/one_way.osm
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/routing_cases.osm
     )
 endif()

@@ -8,6 +8,12 @@
 
 namespace routing {
 
+// 路径规划策略
+enum class RouteMode {
+    FASTEST,  // 最快路线（按道路限速最小化预估通行时间）
+    SHORTEST  // 最短距离（按物理距离最小化总里程）
+};
+
 // 路径导航中的转向指示
 struct RouteStep {
     enum class Direction {
@@ -46,16 +52,23 @@ class PathFinder {
 public:
     explicit PathFinder(const road_network::RoadNetwork& network);
 
-    // 核心接口：根据经纬度查找路径
+    // 核心接口：根据经纬度和策略查找路径
     [[nodiscard]] RoutePath findPath(double startLat, double startLon,
-                      double endLat, double endLon) const;
+                                     double endLat, double endLon,
+                                     RouteMode mode = RouteMode::FASTEST) const;
+
+    // 计算转向角度、方向与路段耗时（公开静态方法便于直接单元测试）
+    [[nodiscard]] static double calculateBearing(double lat1, double lon1, double lat2, double lon2);
+    [[nodiscard]] static RouteStep::Direction calculateTurnDirection(double prevBearing, double nextBearing);
+    [[nodiscard]] static double calculateSegmentDuration(double distance, double speedLimitKmh);
+    [[nodiscard]] static double calculateSegmentDuration(double distance, const std::string& roadType);
 
 private:
     // A*搜索节点数据结构
     struct SearchNode {
         long long nodeId;      // 节点ID
-        double gScore;         // 从起点到当前节点的实际距离
-        double fScore;         // gScore + 预估距离
+        double gScore;         // 从起点到当前节点的实际代价（时间或距离）
+        double fScore;         // gScore + 预估代价
 
         // 用于优先队列的比较操作
         bool operator>(const SearchNode& other) const {
@@ -63,33 +76,36 @@ private:
         }
     };
 
+    struct ShortestPathResult {
+        std::vector<long long> nodeIds;
+        std::vector<long long> roadIds;
+        double totalCost = 0.0;
+    };
+
     // 路径查找方法
-    [[nodiscard]] std::vector<long long> findShortestPath(long long startId, long long endId) const;
+    [[nodiscard]] ShortestPathResult findShortestPath(
+        long long startId, long long endId, RouteMode mode) const;
 
-    // 计算启发式距离（直线距离）
-    static double calculateHeuristic(const road_network::RoadNode* node1,
-                                     const road_network::RoadNode* node2);
+    // 计算启发式代价（保证可采纳性）
+    [[nodiscard]] double calculateHeuristic(
+        const road_network::RoadNode* node1,
+        const road_network::RoadNode* node2,
+        RouteMode mode) const;
 
-    // 构建路径结果
-    [[nodiscard]] RoutePath constructRoutePath(const std::vector<long long>& pathNodes) const;
-
-    [[nodiscard]] const road_network::RoadSegment *findRoadForNodes(long long node1Id, long long node2Id) const;
-
-    // 计算转向角度和方向
-    [[nodiscard]] static double calculateBearing(double lat1, double lon1, double lat2, double lon2);
-    [[nodiscard]] static RouteStep::Direction calculateTurnDirection(double prevBearing, double nextBearing);
+    // 构建并合并导航步骤
+    [[nodiscard]] RoutePath constructRoutePath(
+        const std::vector<long long>& pathNodes,
+        const std::vector<long long>& pathRoadIds) const;
 
     // 生成导航指示
     [[nodiscard]] static std::string generateInstruction(RouteStep::Direction direction,
                                                          const std::string& roadName,
                                                          const std::string& nextRoadName);
 
-    // 计算道路段的预计时间
-    [[nodiscard]] static double calculateSegmentDuration(double distance, const std::string& roadType);
-
     // 成员变量
-    const road_network::RoadNetwork& network_;    // 路网数据的引用
-    static constexpr double TURN_THRESHOLD = 20;  // 转向角度阈值（度）
+    const road_network::RoadNetwork& network_;      // 路网数据的引用
+    static constexpr double TURN_THRESHOLD = 20.0;  // 转向角度阈值（度）
+    static constexpr double UTURN_THRESHOLD = 160.0; // 掉头角度阈值（度）
 };
 
 } // namespace routing

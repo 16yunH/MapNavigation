@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<osm version="0.6">
+  <!-- Scenario A: primary + secondary vs shorter slow service alley -->
+  <node id="10" lat="0.000000" lon="0.000000" />
+  <node id="11" lat="0.000000" lon="0.002000" />
+  <node id="12" lat="0.000000" lon="0.004000" />
+  <node id="13" lat="0.000000" lon="0.006000" />
+  <node id="14" lat="0.002000" lon="0.006000" />
+  <node id="15" lat="0.004000" lon="0.006000" />
+  <node id="16" lat="0.002000" lon="0.003000" />
+
+  <way id="200">
+    <nd ref="10" />
+    <nd ref="11" />
+    <nd ref="12" />
+    <nd ref="13" />
+    <tag k="highway" v="primary" />
+    <tag k="name" v="主干道" />
+  </way>
+
+  <way id="201">
+    <nd ref="13" />
+    <nd ref="14" />
+    <nd ref="15" />
+    <tag k="highway" v="secondary" />
+    <tag k="name" v="北支路" />
+  </way>
+
+  <way id="202">
+    <nd ref="10" />
+    <nd ref="16" />
+    <nd ref="15" />
+    <tag k="highway" v="service" />
+    <tag k="name" v="捷径小巷" />
+  </way>
+
+  <!-- Scenario B: single-node graph path with both off-road connectors -->
+  <node id="20" lat="1.000000" lon="0.000000" />
+  <node id="21" lat="1.000000" lon="0.001000" />
+  <node id="22" lat="1.000000" lon="0.002000" />
+
+  <way id="203">
+    <nd ref="20" />
+    <nd ref="21" />
+    <nd ref="22" />
+    <tag k="highway" v="residential" />
+    <tag k="name" v="短接路" />
+    <tag k="oneway" v="yes" />
+  </way>
+
+  <!-- Scenario C: high-latitude 45-degree physical diagonal for cos(lat) projection -->
+  <node id="30" lat="60.000000" lon="0.000000" />
+  <node id="31" lat="60.010000" lon="0.020000" />
+
+  <way id="204">
+    <nd ref="30" />
+    <nd ref="31" />
+    <tag k="highway" v="tertiary" />
+    <tag k="name" v="高纬斜路" />
+  </way>
+</osm>

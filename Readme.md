@@ -6,9 +6,9 @@ The interactive page is in Chinese.
 ## Features
 
 ### Core Functionality
-- Interactive map display of Yingtan and Guixi cities using Leaflet and OpenStreetMap
-- Shortest path routing between two points using directed A* search
-- Detailed navigation instructions with turn-by-turn guidance
+- Interactive map display of Yingtan and Guixi cities using Leaflet (Canvas rendering) and OpenStreetMap
+- Directed A* path planning supporting both fastest-time (speed-limit aware) and shortest-distance modes
+- Merged turn-by-turn navigation instructions with bearing and road-change detection
 - Path visualization on the map
 
 ### Extended Features
@@ -33,10 +33,10 @@ The interactive page is in Chinese.
 - JSON for data handling
 
 ### Dependencies
-- crow
-- json
-- leaflet
+- Crow (with bundled Asio and built-in JSON support)
+- TinyXML-2
 - Leaflet
+- Vue 3 + Vite
 
 ## Setup and Installation
 

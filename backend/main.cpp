@@ -13,11 +13,12 @@ using namespace road_network;  // 使用新的命名空间
 using namespace routing;      // 使用新的路径查找命名空间
 
 // 用于构建JSON响应的辅助函数
-json::wvalue buildRouteResponse(const RoutePath& route) {
+json::wvalue buildRouteResponse(const RoutePath& route, RouteMode mode) {
     json::wvalue result;
 
     // 设置基本信息
     result["success"] = route.success;
+    result["mode"] = (mode == RouteMode::FASTEST) ? "fastest" : "shortest";
     result["totalDistance"] = route.totalDistance;
     result["totalDuration"] = route.totalDuration;
 
@@ -75,6 +76,55 @@ bool readCoordinate(const json::rvalue& data, const char* key,
     return std::isfinite(result) && result >= minimum && result <= maximum;
 }
 
+bool readRouteMode(const json::rvalue& data, RouteMode& mode) {
+    if (!data.has("mode")) {
+        mode = RouteMode::FASTEST;
+        return true;
+    }
+    if (data["mode"].t() != json::type::String) {
+        return false;
+    }
+    const std::string modeValue = data["mode"].s();
+    if (modeValue == "fastest") {
+        mode = RouteMode::FASTEST;
+        return true;
+    }
+    if (modeValue == "shortest") {
+        mode = RouteMode::SHORTEST;
+        return true;
+    }
+    return false;
+}
+
+std::string buildRoadsJson(const RoadNetwork& network) {
+    json::wvalue result;
+    vector<json::wvalue> roads;
+    roads.reserve(network.getAllRoads().size());
+
+    for (const auto& [roadId, road] : network.getAllRoads()) {
+        vector<json::wvalue> coordinates;
+        coordinates.reserve(road.nodeIds.size());
+        for (const auto& nodeId : road.nodeIds) {
+            if (const auto* node = network.getNode(nodeId)) {
+                coordinates.push_back({
+                    {"lat", node->location.lat},
+                    {"lng", node->location.lon}
+                });
+            }
+        }
+
+        roads.push_back({
+            {"id", static_cast<std::int64_t>(roadId)},
+            {"name", road.name},
+            {"type", road.type},
+            {"coordinates", std::move(coordinates)}
+        });
+    }
+
+    result["roads"] = std::move(roads);
+    return result.dump();
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -89,8 +139,9 @@ int main(int argc, char* argv[]) {
     }
     cout << "Road network loaded successfully." << endl;
 
-    // 步骤2：初始化路径查找器
+    // 步骤2：初始化路径查找器并预序列化道路网络缓存
     PathFinder pathFinder(network);
+    const std::string cachedRoadsJson = buildRoadsJson(network);
 
     // 步骤3：设置Crow服务器
     SimpleApp app;
@@ -160,11 +211,18 @@ int main(int argc, char* argv[]) {
                 return res;
             }
 
+            RouteMode routeMode = RouteMode::FASTEST;
+            if (!readRouteMode(data, routeMode)) {
+                res = response(400, "Route mode must be 'fastest' or 'shortest'");
+                cors_handler(res);
+                return res;
+            }
+
             // 计算路径
-            auto route = pathFinder.findPath(startLat, startLon, endLat, endLon);
+            auto route = pathFinder.findPath(startLat, startLon, endLat, endLon, routeMode);
 
             // 构建响应
-            auto result = buildRouteResponse(route);
+            auto result = buildRouteResponse(route, routeMode);
             res = response(result);
 
         } catch (const exception& e) {
@@ -176,40 +234,18 @@ int main(int argc, char* argv[]) {
         return res;
     });
 
-    // 获取道路信息的端点
+    // 获取道路信息的端点（直接返回启动时缓存的 JSON）
     CROW_ROUTE(app, "/roads")
     .methods(HTTPMethod::OPTIONS, HTTPMethod::GET)
-    ([&network, cors_handler](const request& req) -> response {
+    ([&cachedRoadsJson, cors_handler](const request& req) -> response {
         response res;
         if (req.method == HTTPMethod::OPTIONS) {
             cors_handler(res);
             return res;
         }
 
-        json::wvalue result;
-        vector<json::wvalue> roads;
-
-        for (const auto& [roadId, road] : network.getAllRoads()) {
-            vector<json::wvalue> coordinates;
-            for (const auto& nodeId : road.nodeIds) {
-                if (const auto* node = network.getNode(nodeId)) {
-                    coordinates.push_back({
-                        {"lat", node->location.lat},
-                        {"lng", node->location.lon}
-                    });
-                }
-            }
-
-            roads.push_back({
-                {"id", static_cast<std::int64_t>(roadId)},
-                {"name", road.name},
-                {"type", road.type},
-                {"coordinates", std::move(coordinates)}
-            });
-        }
-
-        result["roads"] = std::move(roads);
-        res = response(result);
+        res = response(200, cachedRoadsJson);
+        res.set_header("Content-Type", "application/json");
         cors_handler(res);
         return res;
     });
