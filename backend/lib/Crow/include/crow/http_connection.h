@@ -110,13 +110,6 @@ namespace crow
         void handle_url()
         {
             routing_handle_result_ = handler_->handle_initial(req_, res);
-            // if no route is found for the request method, return the response without parsing or processing anything further.
-            if (!routing_handle_result_->rule_index)
-            {
-                parser_.done();
-                need_to_call_after_handlers_ = true;
-                complete_request();
-            }
         }
 
         void handle_header()
@@ -183,6 +176,13 @@ namespace crow
             need_to_call_after_handlers_ = false;
             if (!is_invalid_request)
             {
+                if (!routing_handle_result_ || !routing_handle_result_->rule_index)
+                {
+                    need_to_call_after_handlers_ = true;
+                    complete_request();
+                    return;
+                }
+
                 res.complete_request_handler_ = nullptr;
                 auto self = this->shared_from_this();
                 res.is_alive_helper_ = [self]() -> bool {

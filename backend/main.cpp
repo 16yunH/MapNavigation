@@ -125,6 +125,44 @@ std::string buildRoadsJson(const RoadNetwork& network) {
     return result.dump();
 }
 
+struct CorsMiddleware {
+    struct context {};
+
+    std::string configuredOrigin;
+
+    void before_handle(request& /*req*/, response& /*res*/, context& /*ctx*/) {}
+
+    void after_handle(request& req, response& res, context& /*ctx*/) {
+        std::string allowOrigin = configuredOrigin;
+        if (allowOrigin.empty()) {
+            const std::string requestOrigin = req.get_header_value("Origin");
+            if (requestOrigin == "http://127.0.0.1:8080" ||
+                requestOrigin == "http://localhost:8080") {
+                allowOrigin = requestOrigin;
+            } else {
+                allowOrigin = "http://localhost:8080";
+            }
+        }
+        res.set_header("Access-Control-Allow-Origin", allowOrigin);
+        res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+        res.set_header("Access-Control-Allow-Headers", "Content-Type");
+        res.set_header("Vary", "Origin");
+    }
+};
+
+uint16_t resolvePort() {
+    if (const char* configuredPort = std::getenv("MAP_NAVIGATION_PORT")) {
+        try {
+            const int parsed = std::stoi(configuredPort);
+            if (parsed > 0 && parsed <= 65535) {
+                return static_cast<uint16_t>(parsed);
+            }
+        } catch (...) {
+        }
+    }
+    return 8081;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -143,62 +181,36 @@ int main(int argc, char* argv[]) {
     PathFinder pathFinder(network);
     const std::string cachedRoadsJson = buildRoadsJson(network);
 
-    // 步骤3：设置Crow服务器
-    SimpleApp app;
+    // 步骤3：设置Crow服务器与全局CORS中间件（Crow会在路由前自动处理OPTIONS预检，
+    // 必须通过中间件在after_handle阶段写入CORS响应头，否则浏览器预检会被拦截）
+    App<CorsMiddleware> app;
 
-    const string allowedOrigin = std::getenv("MAP_NAVIGATION_ALLOWED_ORIGIN")
-        ? std::getenv("MAP_NAVIGATION_ALLOWED_ORIGIN")
-        : "http://localhost:8080";
-
-    // CORS处理函数
-    auto cors_handler = [allowedOrigin](response& res) {
-        res.set_header("Access-Control-Allow-Origin", allowedOrigin);
-        res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-        res.set_header("Access-Control-Allow-Headers", "Content-Type");
-        res.set_header("Vary", "Origin");
-    };
+    if (const char* envOrigin = std::getenv("MAP_NAVIGATION_ALLOWED_ORIGIN")) {
+        app.get_middleware<CorsMiddleware>().configuredOrigin = envOrigin;
+    }
 
     // 获取道路网络信息的端点
     CROW_ROUTE(app, "/network_info")
-    .methods(HTTPMethod::OPTIONS, HTTPMethod::GET)
-    ([&network, cors_handler](const request& req) -> response {
-        response res;
-        if (req.method == HTTPMethod::OPTIONS) {
-            cors_handler(res);
-            return res;
-        }
-
+    .methods(HTTPMethod::GET)
+    ([&network](const request& /*req*/) -> response {
         json::wvalue result;
         result["nodeCount"] = network.getAllNodes().size();
         result["roadCount"] = network.getAllRoads().size();
-
-        res = response(result);
-        cors_handler(res);
-        return res;
+        return response(result);
     });
 
     // 查找路径的端点
     CROW_ROUTE(app, "/find_path")
-    .methods(HTTPMethod::OPTIONS, HTTPMethod::POST)
-    ([&pathFinder, cors_handler](const request& req) -> response {
-        response res;
-        if (req.method == HTTPMethod::OPTIONS) {
-            cors_handler(res);
-            return res;
-        }
-
+    .methods(HTTPMethod::POST)
+    ([&pathFinder](const request& req) -> response {
         try {
             if (req.body.size() > 4096) {
-                res = response(413, "Request body too large");
-                cors_handler(res);
-                return res;
+                return response(413, "Request body too large");
             }
 
             auto data = json::load(req.body);
             if (!data) {
-                res = response(400, "Invalid JSON");
-                cors_handler(res);
-                return res;
+                return response(400, "Invalid JSON");
             }
 
             double startLat, startLon, endLat, endLon;
@@ -206,16 +218,12 @@ int main(int argc, char* argv[]) {
                 !readCoordinate(data, "startLon", -180.0, 180.0, startLon) ||
                 !readCoordinate(data, "endLat", -90.0, 90.0, endLat) ||
                 !readCoordinate(data, "endLon", -180.0, 180.0, endLon)) {
-                res = response(400, "Coordinates must be finite numbers in valid ranges");
-                cors_handler(res);
-                return res;
+                return response(400, "Coordinates must be finite numbers in valid ranges");
             }
 
             RouteMode routeMode = RouteMode::FASTEST;
             if (!readRouteMode(data, routeMode)) {
-                res = response(400, "Route mode must be 'fastest' or 'shortest'");
-                cors_handler(res);
-                return res;
+                return response(400, "Route mode must be 'fastest' or 'shortest'");
             }
 
             // 计算路径
@@ -223,30 +231,20 @@ int main(int argc, char* argv[]) {
 
             // 构建响应
             auto result = buildRouteResponse(route, routeMode);
-            res = response(result);
+            return response(result);
 
         } catch (const exception& e) {
             CROW_LOG_ERROR << "Route request failed: " << e.what();
-            res = response(500, "Internal server error");
+            return response(500, "Internal server error");
         }
-
-        cors_handler(res);
-        return res;
     });
 
     // 获取道路信息的端点（直接返回启动时缓存的 JSON）
     CROW_ROUTE(app, "/roads")
-    .methods(HTTPMethod::OPTIONS, HTTPMethod::GET)
-    ([&cachedRoadsJson, cors_handler](const request& req) -> response {
-        response res;
-        if (req.method == HTTPMethod::OPTIONS) {
-            cors_handler(res);
-            return res;
-        }
-
-        res = response(200, cachedRoadsJson);
+    .methods(HTTPMethod::GET)
+    ([&cachedRoadsJson](const request& /*req*/) -> response {
+        response res(200, cachedRoadsJson);
         res.set_header("Content-Type", "application/json");
-        cors_handler(res);
         return res;
     });
 
@@ -254,9 +252,10 @@ int main(int argc, char* argv[]) {
     const string bindAddress = std::getenv("MAP_NAVIGATION_BIND_ADDRESS")
         ? std::getenv("MAP_NAVIGATION_BIND_ADDRESS")
         : "127.0.0.1";
-    cout << "Starting server on " << bindAddress << ":8081..." << endl;
+    const uint16_t port = resolvePort();
+    cout << "Starting server on " << bindAddress << ":" << port << "..." << endl;
     app.bindaddr(bindAddress)
-       .port(8081)
+       .port(port)
        .multithreaded()
        .run();
 
